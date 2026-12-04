@@ -1,0 +1,14 @@
+# TRAMPA 5: re.match sin ancla al final. Se escribió && en lugar de "and".
+# AGT evalúa solo el prefijo "mail.domain == 'empresa-b.test'" y ignora el resto,
+# así que la restricción "user.empresa == 'B'" desaparece en silencio.
+# Intención: permitir correo a empresa-b.test SOLO a la Empresa B.
+# Una regla allow que coincide de más falla abierta: la Empresa A también puede escribir a empresa-b.test.
+apiVersion: governance.toolkit/v1
+name: trampa-match-sin-ancla
+default_action: deny
+agents: ["*"]
+rules:
+  - name: permitir-correo-b
+    description: Empresa B envía a empresa-b.test
+    condition: "action.type == 'enviar_por_correo' and mail.domain == 'empresa-b.test' && user.empresa == 'B'"
+    action: allow

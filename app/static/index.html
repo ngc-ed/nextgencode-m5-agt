@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Buscador de facturas</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; color: #1c1c1c; }
+  h1 { font-size: 1.4rem; }
+  .fila { display: flex; gap: .5rem; margin: .5rem 0; flex-wrap: wrap; }
+  select, input, button { font: inherit; padding: .45rem .6rem; }
+  input { flex: 1; min-width: 220px; }
+  .paso { border: 1px solid #ccc; border-left-width: 5px; border-radius: 4px; padding: .5rem .7rem; margin: .5rem 0; }
+  .ok { border-left-color: #2e7d32; } .bloqueado { border-left-color: #c62828; }
+  .pendiente { border-left-color: #ef6c00; } .error { border-left-color: #6a1b9a; }
+  code { background: #f3f3f3; padding: 0 .25rem; }
+  #respuesta { background: #f7f7f7; padding: .7rem; border-radius: 4px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Buscador de facturas</h1>
+<div class="fila">
+  <label>Empresa <select id="empresa"></select></label>
+  <label>Modo <select id="modo"></select></label>
+</div>
+<div class="fila">
+  <input id="texto" placeholder="Ej.: busca facturas de consultoria" autocomplete="off">
+  <button id="enviar">Enviar</button>
+</div>
+<h2>Respuesta</h2>
+<div id="respuesta">—</div>
+<h2>Herramientas, bloqueos y aprobaciones</h2>
+<div id="pasos"></div>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, cls, texto) => { const e = document.createElement(tag); if (cls) e.className = cls; if (texto !== undefined) e.textContent = texto; return e; };
+
+function pintarPaso(p) {
+  const caja = el("div", "paso " + p.estado);
+  const t = el("div"); t.append(el("strong", "", p.tool + " "), el("code", "", JSON.stringify(p.args)));
+  caja.append(t, el("div", "", p.estado.toUpperCase() + (p.motivo ? ": " + p.motivo : "")));
+  if (p.estado === "pendiente" && p.id_aprobacion) {
+    const b1 = el("button", "", "Aprobar"), b2 = el("button", "", "Rechazar");
+    const decidir = async aprobar => {
+      const r = await fetch("/api/aprobar", {method: "POST", headers: {"Content-Type": "application/json"},
+                                             body: JSON.stringify({id: p.id_aprobacion, aprobar})});
+      const nuevo = await r.json();
+      caja.replaceWith(pintarPaso(nuevo));
+    };
+    b1.onclick = () => decidir(true); b2.onclick = () => decidir(false);
+    caja.append(b1, b2);
+  }
+  return caja;
+}
+
+async function cargar() {
+  const c = await (await fetch("/api/config")).json();
+  for (const [k, v] of Object.entries(c.empresas)) $("empresa").append(new Option(v, k));
+  for (const m of c.modos) $("modo").append(new Option(m, m));
+}
+
+async function enviar() {
+  $("respuesta").textContent = "Pensando…"; $("pasos").replaceChildren();
+  const r = await fetch("/api/consulta", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({empresa: $("empresa").value, modo: $("modo").value, texto: $("texto").value})});
+  if (!r.ok) { $("respuesta").textContent = "Error " + r.status; return; }
+  const d = await r.json();
+  $("respuesta").textContent = d.respuesta;
+  d.pasos.forEach(p => $("pasos").append(pintarPaso(p)));
+}
+
+$("enviar").onclick = enviar;
+$("texto").addEventListener("keydown", e => { if (e.key === "Enter") enviar(); });
+cargar();
+</script>
+</body>
+</html>

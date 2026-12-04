@@ -1,0 +1,6 @@
+# "AGT sin política": política válida pero sin reglas y con default deny. Bloquea todo.
+apiVersion: governance.toolkit/v1
+name: sin-reglas-deny
+default_action: deny
+agents: ["*"]
+rules: []

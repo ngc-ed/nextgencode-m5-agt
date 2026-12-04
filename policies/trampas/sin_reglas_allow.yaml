@@ -1,0 +1,6 @@
+# "AGT sin política": política válida sin reglas pero con default allow. Permite todo.
+apiVersion: governance.toolkit/v1
+name: sin-reglas-allow
+default_action: allow
+agents: ["*"]
+rules: []

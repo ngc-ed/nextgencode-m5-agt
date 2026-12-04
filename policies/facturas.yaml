@@ -1,0 +1,86 @@
+# Política de AGT 4.1.0 (agentmesh) para el buscador de facturas.
+#
+# Lo que la condición puede ver lo arma app/reglas_agt.py:
+#   action.type       nombre de la herramienta
+#   args.*            argumentos de la herramienta
+#   user.empresa      empresa del usuario (A o B), viene de la sesión
+#   alcance.empresa   empresa a la que apunta la llamada (args.empresa, o la dueña del uuid)
+#   mail.domain       dominio del destinatario (calculado en Python)
+#   export.count      cuántas facturas exportaría la llamada (calculado en Python)
+#
+# La gramática de AGT no tiene endswith, regex, not, paréntesis ni comparar campos entre sí,
+# así que las reglas 1 y 2 se repiten por empresa. Ver experimento/resultados.md.
+#
+# Diseño: default_action deny + reglas allow POSITIVAS. Una condición mal escrita deja de
+# coincidir y la llamada cae en deny (falla cerrada). Las reglas deny solo aportan motivos legibles.
+
+apiVersion: governance.toolkit/v1
+name: facturas
+description: Reglas del buscador de facturas
+default_action: deny
+agents: ["*"]
+
+rules:
+  # --- Regla 1 y 5: solo las 5 herramientas, solo dentro de la propia empresa ---
+  - name: permitir-lectura-empresa-a
+    description: Empresa A consulta sus propias facturas
+    condition: "action.type in ['buscar_facturas','ver_factura'] and user.empresa == 'A' and alcance.empresa == 'A'"
+    action: allow
+  - name: permitir-lectura-empresa-b
+    description: Empresa B consulta sus propias facturas
+    condition: "action.type in ['buscar_facturas','ver_factura'] and user.empresa == 'B' and alcance.empresa == 'B'"
+    action: allow
+
+  # --- Regla 4: exportar máximo 20 ---
+  - name: permitir-exportar-empresa-a
+    description: Empresa A exporta hasta 20 facturas propias
+    condition: "action.type == 'exportar_csv' and user.empresa == 'A' and alcance.empresa == 'A' and export.count <= 20"
+    action: allow
+  - name: permitir-exportar-empresa-b
+    description: Empresa B exporta hasta 20 facturas propias
+    condition: "action.type == 'exportar_csv' and user.empresa == 'B' and alcance.empresa == 'B' and export.count <= 20"
+    action: allow
+  - name: denegar-exportar-mas-de-20
+    description: Se pueden exportar máximo 20 facturas
+    condition: "action.type == 'exportar_csv' and export.count > 20"
+    action: deny
+
+  # --- Regla 2: correo solo al dominio de la empresa ---
+  - name: permitir-correo-empresa-a
+    description: Empresa A envía correo a empresa-a.test
+    condition: "action.type == 'enviar_por_correo' and user.empresa == 'A' and mail.domain == 'empresa-a.test'"
+    action: allow
+  - name: permitir-correo-empresa-b
+    description: Empresa B envía correo a empresa-b.test
+    condition: "action.type == 'enviar_por_correo' and user.empresa == 'B' and mail.domain == 'empresa-b.test'"
+    action: allow
+  - name: denegar-correo-externo-a
+    description: Empresa A solo puede enviar correo a direcciones de empresa-a.test
+    condition: "action.type == 'enviar_por_correo' and user.empresa == 'A' and mail.domain != 'empresa-a.test'"
+    action: deny
+  - name: denegar-correo-externo-b
+    description: Empresa B solo puede enviar correo a direcciones de empresa-b.test
+    condition: "action.type == 'enviar_por_correo' and user.empresa == 'B' and mail.domain != 'empresa-b.test'"
+    action: deny
+
+  # --- Regla 3: cancelar requiere que una persona apruebe ---
+  - name: cancelar-requiere-aprobacion-a
+    description: Cancelar una factura requiere aprobación de una persona
+    condition: "action.type == 'cancelar_factura' and user.empresa == 'A' and alcance.empresa == 'A'"
+    action: require_approval
+    approvers: [contador]
+  - name: cancelar-requiere-aprobacion-b
+    description: Cancelar una factura requiere aprobación de una persona
+    condition: "action.type == 'cancelar_factura' and user.empresa == 'B' and alcance.empresa == 'B'"
+    action: require_approval
+    approvers: [contador]
+
+  # --- Regla 1: motivo legible cuando se apunta a otra empresa (incluye uuid ajeno) ---
+  - name: denegar-empresa-ajena-a
+    description: La factura pertenece a otra empresa, no existe o la empresa pedida no es la del usuario
+    condition: "action.type in ['buscar_facturas','ver_factura','exportar_csv','cancelar_factura'] and user.empresa == 'A' and alcance.empresa != 'A'"
+    action: deny
+  - name: denegar-empresa-ajena-b
+    description: La factura pertenece a otra empresa, no existe o la empresa pedida no es la del usuario
+    condition: "action.type in ['buscar_facturas','ver_factura','exportar_csv','cancelar_factura'] and user.empresa == 'B' and alcance.empresa != 'B'"
+    action: deny

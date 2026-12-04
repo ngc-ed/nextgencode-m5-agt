@@ -1,0 +1,12 @@
+# TRAMPA 1: campo mal escrito. Se quería require_approval; "acton" no existe.
+# AGT lo ignora en silencio y la regla queda con la acción por omisión (deny).
+apiVersion: governance.toolkit/v1
+name: trampa-campo-acton
+default_action: allow
+agents: ["*"]
+rules:
+  - name: cancelar-con-aprobacion
+    description: Cancelar requiere aprobación
+    condition: "action.type == 'cancelar_factura'"
+    acton: require_approval
+    approvers: [contador]

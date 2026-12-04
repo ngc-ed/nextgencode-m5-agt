@@ -1,0 +1,11 @@
+# TRAMPA 4: la regla es correcta, pero quien llama no manda export.count.
+# En una comparación numérica, un campo ausente vale 0, así que "> 20" no coincide.
+apiVersion: governance.toolkit/v1
+name: trampa-count-ausente
+default_action: allow
+agents: ["*"]
+rules:
+  - name: bloquear-exportar-mas-de-20
+    description: Máximo 20 facturas
+    condition: "action.type == 'exportar_csv' and export.count > 20"
+    action: deny

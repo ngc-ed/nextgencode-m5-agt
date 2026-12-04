@@ -1,0 +1,11 @@
+# TRAMPA 3: una condición que AGT no entiende (endswith no existe en su gramática).
+# No lanza error: la condición simplemente es False y la regla nunca se aplica.
+apiVersion: governance.toolkit/v1
+name: trampa-condicion-ilegible
+default_action: allow
+agents: ["*"]
+rules:
+  - name: bloquear-correo-externo
+    description: No enviar a dominios externos
+    condition: "action.type == 'enviar_por_correo' and mail.domain endswith 'externo.test'"
+    action: deny

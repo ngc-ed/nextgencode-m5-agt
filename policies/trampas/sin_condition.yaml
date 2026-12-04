@@ -1,0 +1,7 @@
+# Regla sin "condition" (obligatorio): AGT debe rechazar la política al cargarla.
+apiVersion: governance.toolkit/v1
+name: sin-condition
+default_action: deny
+rules:
+  - name: regla-incompleta
+    action: allow

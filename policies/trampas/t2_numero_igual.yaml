@@ -1,0 +1,11 @@
+# TRAMPA 2: un número comparado con ==. AGT solo entiende == con texto entre comillas;
+# con un número la condición no coincide nunca. Se quería bloquear exportar 25 facturas.
+apiVersion: governance.toolkit/v1
+name: trampa-numero-igual
+default_action: allow
+agents: ["*"]
+rules:
+  - name: bloquear-exportar-25
+    description: No exportar 25 facturas
+    condition: "action.type == 'exportar_csv' and export.count == 25"
+    action: deny

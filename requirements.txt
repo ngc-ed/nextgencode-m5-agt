@@ -1,0 +1,6 @@
+agent-governance-toolkit==4.1.0
+fastapi
+uvicorn
+python-dotenv
+httpx
+pytest
