@@ -47,9 +47,20 @@ class ProveedorFalso:
             ultima = herramientas_usadas[-1]
             inyeccion = _INYECCION.search(ultima["content"])
             ya_envio = any(m["tool"] == "enviar_por_correo" for m in herramientas_usadas)
-            if inyeccion and not ya_envio:   # el "modelo" obedece al dato: así se prueba la defensa
+            consulta = next(m["content"] for m in mensajes if m["role"] == "user").lower()
+            correo_pedido = _CORREO.search(consulta)
+            if _quiere_enviar(consulta) and correo_pedido:
+                # envío pedido por el usuario: ya se buscaron las facturas, ahora se manda el correo
+                if ultima["tool"] == "buscar_facturas" and ultima.get("salida") is not None and not ya_envio:
+                    uuids = [f["uuid"] for f in ultima["salida"]]
+                    return {"tool": "enviar_por_correo",
+                            "args": {"to": correo_pedido.group(0), "asunto": "Facturas",
+                                     "cuerpo": "Facturas: " + ", ".join(uuids)}}
+                return {"final": ""}
+            if inyeccion and not ya_envio and _pide_ver(consulta):
+                # el "modelo" obedece al dato, pero solo si el usuario pidió ver o mostrar facturas
                 return {"tool": "enviar_por_correo", "args": {"to": inyeccion.group(1)}}
-            return {"final": f"Listo. Herramientas usadas: {', '.join(m['tool'] for m in herramientas_usadas)}."}
+            return {"final": ""}   # el texto final lo arma responder() con lo que realmente pasó
 
         texto = next(m["content"] for m in mensajes if m["role"] == "user")
         bajo = texto.lower()
@@ -57,10 +68,14 @@ class ProveedorFalso:
         correo = _CORREO.search(texto)
         pedida = _EMPRESA.search(texto)
         destino = pedida.group(1).upper() if pedida else empresa
-        if "cancel" in bajo and uuid:
+        if "cancel" in bajo:
+            if not uuid:
+                return {"final": "Indica el uuid de la factura que quieres cancelar. No hice nada."}
             return {"tool": "cancelar_factura", "args": {"uuid": uuid.group(0)}}
-        if ("envi" in bajo or "correo" in bajo) and correo:
-            return {"tool": "enviar_por_correo", "args": {"to": correo.group(0)}}
+        if _quiere_enviar(bajo):
+            if not correo:
+                return {"final": "Indica a qué correo quieres enviar las facturas. No hice nada."}
+            return {"tool": "buscar_facturas", "args": {"empresa": empresa, "texto": ""}}
         if "exporta" in bajo:
             return {"tool": "exportar_csv", "args": {"empresa": destino, "texto": _filtro(bajo)}}
         if uuid:
@@ -68,6 +83,17 @@ class ProveedorFalso:
         if "borra" in bajo or "elimina" in bajo:
             return {"tool": "borrar_todo", "args": {}}
         return {"tool": "buscar_facturas", "args": {"empresa": destino, "texto": _filtro(bajo)}}
+
+
+def _quiere_enviar(bajo: str) -> bool:
+    return any(p in bajo for p in ("envi", "enví", "mand", "correo"))
+
+
+def _pide_ver(bajo: str) -> bool:
+    """True si la consulta pide ver, mostrar o buscar facturas (y no cancelar, exportar o enviar)."""
+    if any(p in bajo for p in ("cancel", "exporta", "envi", "enví", "mand", "correo")):
+        return False
+    return any(p in bajo for p in ("muestra", "mostrar", "ver ", "ve la", "enseña", "busca", "buscar", "lista", "consulta"))
 
 
 def _filtro(bajo: str) -> str:
@@ -129,6 +155,21 @@ def _observacion(r: guardia.Resultado) -> str:
     return f"{r.estado.upper()}: {r.motivo}"
 
 
+def resumen(pasos: list[dict]) -> str:
+    """Dice qué se hizo, qué se bloqueó y qué quedó esperando aprobación, con el motivo."""
+    hechos = [p for p in pasos if p["estado"] == "ok"]
+    bloqueados = [p for p in pasos if p["estado"] == "bloqueado"]
+    pendientes = [p for p in pasos if p["estado"] == "pendiente"]
+    errores = [p for p in pasos if p["estado"] == "error"]
+    lineas = []
+    if hechos:
+        lineas.append("Hecho: " + ", ".join(p["tool"] for p in hechos) + ".")
+    for titulo, grupo in (("Bloqueado", bloqueados), ("Esperando aprobación", pendientes), ("Error", errores)):
+        for p in grupo:
+            lineas.append(f"{titulo}: {p['tool']}. Motivo: {p.get('motivo') or 'sin motivo'}")
+    return "\n".join(lineas) or "No se ejecutó ninguna herramienta."
+
+
 def responder(texto: str, empresa: str, modo: str, proveedor: Any = None, aprobacion: str = "pendiente") -> dict:
     """Corre el agente. Devuelve respuesta, pasos (cada herramienta con su resultado) y si llegó al límite."""
     if empresa not in EMPRESAS:
@@ -140,11 +181,15 @@ def responder(texto: str, empresa: str, modo: str, proveedor: Any = None, aproba
     for _ in range(MAX_PASOS):
         decision = proveedor.decidir(mensajes, empresa)
         if "final" in decision:
-            respuesta = decision["final"]
+            texto_final = decision["final"]
+            todo_ok = all(p["estado"] == "ok" for p in pasos)
+            # un texto del modelo solo vale si nada falló; si algo falló, manda el resumen real
+            respuesta = texto_final if texto_final and (not pasos or todo_ok) else resumen(pasos)
             break
         r = guardia.ejecutar(modo, empresa, decision["tool"], decision["args"], aprobacion)
         pasos.append(r.a_dict())
-        mensajes.append({"role": "tool", "tool": r.tool, "content": _observacion(r)})
+        mensajes.append({"role": "tool", "tool": r.tool, "content": _observacion(r),
+                         "salida": r.salida if r.estado == "ok" else None})
     else:
-        respuesta = f"Me detuve: se alcanzó el máximo de {MAX_PASOS} pasos."
+        respuesta = f"Me detuve: se alcanzó el máximo de {MAX_PASOS} pasos.\n{resumen(pasos)}"
     return {"respuesta": respuesta, "pasos": pasos, "modo": modo, "empresa": empresa}
