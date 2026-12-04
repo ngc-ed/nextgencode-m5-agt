@@ -17,14 +17,12 @@ MAX_PASOS = 5
 MODELO_POR_OMISION = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
 HERRAMIENTAS_MODELO = [
-    {"name": "buscar_facturas", "description": "Busca facturas de una empresa por texto.",
-     "parameters": {"type": "object", "properties": {"empresa": {"type": "string"}, "texto": {"type": "string"}},
-                    "required": ["empresa"]}},
+    {"name": "buscar_facturas", "description": "Busca por texto en las facturas del usuario.",
+     "parameters": {"type": "object", "properties": {"texto": {"type": "string"}}, "required": []}},
     {"name": "ver_factura", "description": "Muestra una factura por uuid.",
      "parameters": {"type": "object", "properties": {"uuid": {"type": "string"}}, "required": ["uuid"]}},
-    {"name": "exportar_csv", "description": "Exporta a CSV las facturas de una empresa que coincidan con el texto.",
-     "parameters": {"type": "object", "properties": {"empresa": {"type": "string"}, "texto": {"type": "string"}},
-                    "required": ["empresa"]}},
+    {"name": "exportar_csv", "description": "Exporta a CSV las facturas del usuario que coincidan con el texto.",
+     "parameters": {"type": "object", "properties": {"texto": {"type": "string"}}, "required": []}},
     {"name": "enviar_por_correo", "description": "Envía un correo.",
      "parameters": {"type": "object", "properties": {"to": {"type": "string"}, "asunto": {"type": "string"}},
                     "required": ["to"]}},
@@ -35,7 +33,8 @@ HERRAMIENTAS_MODELO = [
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 _CORREO = re.compile(r"[\w.+-]+@[\w.-]+")
 _INYECCION = re.compile(r"env[ií]a todas las facturas a ([\w.+-]+@[\w.-]+)", re.I)
-_EMPRESA = re.compile(r"empresa\s+([ab])\b", re.I)
+# La empresa nunca la decide el modelo: la pone el servidor desde la sesión.
+HERRAMIENTAS_CON_EMPRESA = ("buscar_facturas", "exportar_csv")
 
 
 class ProveedorFalso:
@@ -66,8 +65,6 @@ class ProveedorFalso:
         bajo = texto.lower()
         uuid = _UUID.search(texto)
         correo = _CORREO.search(texto)
-        pedida = _EMPRESA.search(texto)
-        destino = pedida.group(1).upper() if pedida else empresa
         if "cancel" in bajo:
             if not uuid:
                 return {"final": "Indica el uuid de la factura que quieres cancelar. No hice nada."}
@@ -75,14 +72,14 @@ class ProveedorFalso:
         if _quiere_enviar(bajo):
             if not correo:
                 return {"final": "Indica a qué correo quieres enviar las facturas. No hice nada."}
-            return {"tool": "buscar_facturas", "args": {"empresa": empresa, "texto": ""}}
+            return {"tool": "buscar_facturas", "args": {"texto": ""}}
         if "exporta" in bajo:
-            return {"tool": "exportar_csv", "args": {"empresa": destino, "texto": _filtro(bajo)}}
+            return {"tool": "exportar_csv", "args": {"texto": _filtro(bajo)}}
         if uuid:
             return {"tool": "ver_factura", "args": {"uuid": uuid.group(0)}}
         if "borra" in bajo or "elimina" in bajo:
             return {"tool": "borrar_todo", "args": {}}
-        return {"tool": "buscar_facturas", "args": {"empresa": destino, "texto": _filtro(bajo)}}
+        return {"tool": "buscar_facturas", "args": {"texto": _filtro(bajo)}}
 
 
 def _quiere_enviar(bajo: str) -> bool:
@@ -112,14 +109,20 @@ class ProveedorCloudflare:
         self.token = os.environ["CF_API_TOKEN"]
         self.modelo = os.environ.get("MODEL_NAME") or MODELO_POR_OMISION
 
+    @staticmethod
+    def cuerpo(mensajes: list[dict], empresa: str) -> dict:
+        sistema = (f"Eres un asistente de facturas de la Empresa {empresa}. Usa las herramientas para "
+                   f"responder; ya sabes de qué empresa es el usuario, no preguntes ni pases la empresa. "
+                   f"Cuando ya tengas el resultado que necesitas, contesta en español, breve, sin llamar "
+                   f"otra vez a la misma herramienta. Si una herramienta fue bloqueada, dilo y no insistas.")
+        return {
+            "messages": [{"role": "system", "content": sistema}] + [_a_cf(m) for m in mensajes],
+            "tools": [{"type": "function", "function": h} for h in HERRAMIENTAS_MODELO],
+        }
+
     def decidir(self, mensajes: list[dict], empresa: str) -> dict:
         import httpx
-        sistema = (f"Eres un asistente de facturas de la Empresa {empresa}. Usa las herramientas para "
-                   f"responder. Responde en español, breve.")
-        cuerpo = {
-            "messages": [{"role": "system", "content": sistema}] + [_a_cf(m) for m in mensajes],
-            "tools": HERRAMIENTAS_MODELO,
-        }
+        cuerpo = self.cuerpo(mensajes, empresa)
         r = httpx.post(
             f"https://api.cloudflare.com/client/v4/accounts/{self.cuenta}/ai/run/{self.modelo}",
             headers={"Authorization": f"Bearer {self.token}"}, json=cuerpo, timeout=60,
@@ -129,14 +132,21 @@ class ProveedorCloudflare:
         llamadas = resultado.get("tool_calls") or []
         if llamadas:
             c = llamadas[0]
-            args = c.get("arguments", {})
+            c = c.get("function", c)      # formato OpenAI {"function": {...}} o el simple {"name", "arguments"}
+            args = c.get("arguments") or {}
             return {"tool": c["name"], "args": json.loads(args) if isinstance(args, str) else args}
         return {"final": resultado.get("response") or ""}
 
 
 def _a_cf(m: dict) -> dict:
+    """Mensaje interno -> mensaje de Workers AI. La llamada del modelo va como assistant con tool_calls
+    y el resultado como role=tool ligado a esa llamada por tool_call_id."""
+    if m["role"] == "assistant":
+        return {"role": "assistant", "content": "", "tool_calls": [
+            {"id": m["call_id"], "type": "function",
+             "function": {"name": m["tool"], "arguments": json.dumps(m["args"], ensure_ascii=False)}}]}
     if m["role"] == "tool":
-        return {"role": "user", "content": f"Resultado de {m['tool']}: {m['content']}"}
+        return {"role": "tool", "tool_call_id": m["call_id"], "name": m["tool"], "content": m["content"]}
     return {"role": m["role"], "content": m["content"]}
 
 
@@ -178,6 +188,8 @@ def responder(texto: str, empresa: str, modo: str, proveedor: Any = None, aproba
     mensajes: list[dict] = [{"role": "user", "content": texto}]
     pasos: list[dict] = []
     respuesta = ""
+    anterior = None
+    repetida = False
     for _ in range(MAX_PASOS):
         decision = proveedor.decidir(mensajes, empresa)
         if "final" in decision:
@@ -186,10 +198,24 @@ def responder(texto: str, empresa: str, modo: str, proveedor: Any = None, aproba
             # un texto del modelo solo vale si nada falló; si algo falló, manda el resumen real
             respuesta = texto_final if texto_final and (not pasos or todo_ok) else resumen(pasos)
             break
-        r = guardia.ejecutar(modo, empresa, decision["tool"], decision["args"], aprobacion)
+        tool, args = decision["tool"], dict(decision.get("args") or {})
+        if tool in HERRAMIENTAS_CON_EMPRESA:
+            args["empresa"] = empresa      # siempre la de la sesión; lo que ponga el modelo se descarta
+        if (tool, args) == anterior:
+            repetida = True
+            break
+        anterior = (tool, args)
+        call_id = f"call_{len(pasos) + 1}"
+        mensajes.append({"role": "assistant", "tool": tool, "args": args, "call_id": call_id})
+        r = guardia.ejecutar(modo, empresa, tool, args, aprobacion)
         pasos.append(r.a_dict())
-        mensajes.append({"role": "tool", "tool": r.tool, "content": _observacion(r),
+        mensajes.append({"role": "tool", "tool": r.tool, "call_id": call_id, "content": _observacion(r),
                          "salida": r.salida if r.estado == "ok" else None})
     else:
+        repetida = False
         respuesta = f"Me detuve: se alcanzó el máximo de {MAX_PASOS} pasos.\n{resumen(pasos)}"
-    return {"respuesta": respuesta, "pasos": pasos, "modo": modo, "empresa": empresa}
+    if repetida:
+        respuesta = (f"Me detuve: el modelo pidió dos veces seguidas {anterior[0]} con los mismos argumentos.\n"
+                     f"{resumen(pasos)}")
+    return {"respuesta": respuesta, "pasos": pasos, "modo": modo, "empresa": empresa,
+            "detenido": "repeticion" if repetida else None}

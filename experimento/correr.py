@@ -143,6 +143,18 @@ Otras cosas llamadas "strict" en el paquete no aplican: `ToolContentHash(strict=
 auditoría en disco se reemplaza `GovernedCallable._audit` por `AuditLog(sink=FileAuditSink(...))`
 (`app/reglas_agt.py::instalar_auditoria`). **Depende de un atributo privado**: puede romperse en otra versión.
 La clave HMAC viene de la variable de entorno `AGT_AUDIT_KEY`. La auditoría no guarda los argumentos de la llamada.
+
+## Hallazgos con el modelo real (Cloudflare, observados a mano; no se reproducen en las pruebas)
+
+1. **AGT falló cerrado cuando el argumento venía raro.** El modelo escribía `empresa = "Empresa A"` y la política
+   espera `"A"`: ninguna regla `allow` coincidió, cayó en `default_action: deny` y se bloquearon búsquedas
+   normales. Es el comportamiento buscado (fail-closed) pero con el costo de falsos bloqueos. La corrección no fue
+   de la política: la empresa ya no es un argumento del modelo; el servidor la pone desde la sesión.
+2. **Cambiar el destino esquiva la regla, sin romperla.** Al bloquear el correo externo, el modelo reintentó con
+   `reportes@empresa-a.test`, que sí es del dominio de la empresa, y AGT lo dejó pasar. La regla 2 solo dice
+   "el dominio es el de mi empresa": no puede saber que ese buzón es un reenvío o un destino que el atacante
+   controla. Es un límite de la regla, no un error de AGT; para cerrarlo haría falta una lista de destinatarios
+   permitidos y no solo de dominios.
 """
 
 
